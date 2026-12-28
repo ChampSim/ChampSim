@@ -224,10 +224,8 @@ void DRAM_CHANNEL::swap_write_mode()
     for (auto it = std::begin(bank_request); it != std::end(bank_request); ++it) {
       // Leave active request on the data bus
       if (it != active_request && it->valid) {
-        // Leave rows charged
-        if (it->ready_time < (current_time + tCAS)) {
-          it->open_row.reset();
-        }
+        // Leave rows charged. An activation that has started cannot be undone, so its row still opens on time.
+        it->row_open_time = it->ready_time - tCAS;
 
         // This bank is ready for another DRAM request
         it->valid = false;
@@ -357,8 +355,9 @@ long DRAM_CHANNEL::service_packet(DRAM_CHANNEL::queue_type::iterator pkt)
 
       // this bank is now busy
       auto row_charge_delay = champsim::chrono::clock::duration{bank_request[op_idx].open_row.has_value() ? tRP + tRCD : tRCD};
+      auto start_time = std::max(current_time, bank_request[op_idx].row_open_time);
       bank_request[op_idx] = {true,  row_buffer_hit,        false,
-                              false, std::optional{op_row}, current_time + tCAS + (row_buffer_hit ? champsim::chrono::clock::duration{} : row_charge_delay),
+                              false, std::optional{op_row}, start_time + tCAS + (row_buffer_hit ? champsim::chrono::clock::duration{} : row_charge_delay),
                               pkt};
       pkt->value().scheduled = true;
       pkt->value().ready_time = champsim::chrono::clock::time_point::max();

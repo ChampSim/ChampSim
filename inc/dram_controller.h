@@ -132,6 +132,9 @@ struct DRAM_CHANNEL final : public champsim::operable {
     champsim::chrono::clock::time_point ready_time{};
 
     queue_type::iterator pkt;
+
+    // When the row opens, if a mode switch dropped the request that activated it. The bank takes no new command before then.
+    champsim::chrono::clock::time_point row_open_time{};
   };
 
   const champsim::data::bytes channel_width;
