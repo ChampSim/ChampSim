@@ -170,8 +170,10 @@ struct DRAM_CHANNEL final : public champsim::operable {
   using stats_type = dram_stats;
   stats_type roi_stats, sim_stats;
 
-  // Latencies. A refresh (tRFC) takes tRAS times the square root of the chip size in Gbit.
-  const champsim::chrono::clock::duration tRP, tRCD, tCAS, tRAS, tREF, tRFC, DRAM_DBUS_TURN_AROUND_TIME, DRAM_DBUS_RETURN_TIME, DRAM_DBUS_BANKGROUP_STALL;
+  // Latencies. A refresh (tRFC) takes tRAS times the square root of the chip size in Gbit. The data bus transfers a burst in DRAM_DBUS_RETURN_TIME. Between
+  // the last read and the first write, it is idle for one burst. After a write, a read command waits one burst too, and its data comes tCAS later.
+  const champsim::chrono::clock::duration tRP, tRCD, tCAS, tRAS, tREF, tRFC, DRAM_DBUS_RETURN_TIME, DRAM_DBUS_READ_TO_WRITE, DRAM_DBUS_WRITE_TO_READ,
+      DRAM_DBUS_BANKGROUP_STALL;
 
   // data bus period
   champsim::chrono::picoseconds data_bus_period{};

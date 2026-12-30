@@ -42,7 +42,7 @@ SCENARIO("A row that is open when the DRAM changes mode stays open")
       THEN("The write is a row buffer hit, and its data follow the read a turn-around later")
       {
         REQUIRE(b.chan.sim_stats.WQ_ROW_BUFFER_HIT == 1);
-        REQUIRE(column + b.cycles(36) == read_done + b.cycles(80));
+        REQUIRE(column + b.cycles(36) == read_done + b.cycles(4));
       }
     }
 
@@ -78,7 +78,7 @@ SCENARIO("A row that is being activated when the DRAM changes mode opens on time
       THEN("The write uses the activation that the read has started")
       {
         REQUIRE(b.chan.sim_stats.WQ_ROW_BUFFER_HIT == 1);
-        REQUIRE(column >= activated + b.cycles(36));
+        REQUIRE(column == activated + b.cycles(36));
       }
     }
 
@@ -125,7 +125,7 @@ SCENARIO("The DRAM finishes the reads that it has issued when it changes mode")
       THEN("The first write uses the data bus a turn-around after the last issued read")
       {
         const auto column = b.wait_for_column(write);
-        REQUIRE(column + b.cycles(36) == last_read_done + b.cycles(80));
+        REQUIRE(column + b.cycles(36) == last_read_done + b.cycles(4));
       }
     }
   }
@@ -178,9 +178,9 @@ SCENARIO("A read after a write waits for the write data")
       // The last write has just finished: they all go to one bank, so there is only one at a time
       const auto last_write_done = b.chan.current_time;
 
-      THEN("Less than three quarters of the write queue are left") { REQUIRE(b.count_writes() == static_cast<long>(std::size(b.chan.WQ)) * 3 / 4 - 1); }
+      THEN("Less than half of the write queue is left") { REQUIRE(b.count_writes() == static_cast<long>(std::size(b.chan.WQ)) / 2 - 1); }
 
-      THEN("The data of the read follow a turn-around later") { REQUIRE(b.wait_for_column(read) + b.cycles(36) == last_write_done + b.cycles(80)); }
+      THEN("The read command goes out a burst after the write data") { REQUIRE(b.wait_for_column(read) + b.cycles(36) == last_write_done + b.cycles(36 + 4)); }
     }
   }
 }

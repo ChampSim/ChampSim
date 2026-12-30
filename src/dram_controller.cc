@@ -52,8 +52,8 @@ DRAM_CHANNEL::DRAM_CHANNEL(champsim::chrono::picoseconds dbus_period, champsim::
       DRAM_ROWS_PER_REFRESH(address_mapping.rows() / refreshes_per_period), tRP(n_rp * mc_period), tRCD(n_rcd * mc_period), tCAS(n_cas * mc_period),
       tRAS(n_ras * mc_period), tREF(champsim::chrono::clock::duration{refresh_period} / refreshes_per_period),
       tRFC(std::chrono::duration_cast<champsim::chrono::clock::duration>(std::sqrt(8.0 * (double)density().count() / (1 << 30)) * tRAS)),
-      DRAM_DBUS_TURN_AROUND_TIME(tRAS),
       DRAM_DBUS_RETURN_TIME(std::chrono::duration_cast<champsim::chrono::clock::duration>(dbus_period * address_mapping.prefetch_size)),
+      DRAM_DBUS_READ_TO_WRITE(DRAM_DBUS_RETURN_TIME), DRAM_DBUS_WRITE_TO_READ(DRAM_DBUS_RETURN_TIME + tCAS),
       DRAM_DBUS_BANKGROUP_STALL(
           std::chrono::duration_cast<champsim::chrono::clock::duration>((dbus_period * std::max(address_mapping.prefetch_size / 3, std::size_t{1})))),
       data_bus_period(dbus_period)
@@ -207,7 +207,7 @@ void DRAM_CHANNEL::swap_write_mode()
 {
   // these values control when to send out a burst of writes
   const std::size_t DRAM_WRITE_HIGH_WM = ((std::size(WQ) * 7) >> 3); // 7/8th
-  const std::size_t DRAM_WRITE_LOW_WM = ((std::size(WQ) * 6) >> 3);  // 6/8th
+  const std::size_t DRAM_WRITE_LOW_WM = ((std::size(WQ) * 4) >> 3);  // 4/8th
   // const std::size_t MIN_DRAM_WRITES_PER_SWITCH = ((std::size(WQ) * 1) >> 2); // 1/4
 
   // Check queue occupancy
@@ -227,7 +227,7 @@ void DRAM_CHANNEL::swap_write_mode()
 
     // Issued column commands cannot be taken back, so the data bus turns around after the last transfer
     const auto last_transfer = std::empty(data_transfers) ? current_time : data_transfers.back().ready_time;
-    dbus_cycle_available = last_transfer + DRAM_DBUS_TURN_AROUND_TIME;
+    dbus_cycle_available = last_transfer + (write_mode ? DRAM_DBUS_WRITE_TO_READ : DRAM_DBUS_READ_TO_WRITE);
 
     // Invert the mode
     write_mode = !write_mode;
