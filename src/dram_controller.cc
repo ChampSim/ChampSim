@@ -61,7 +61,6 @@ DRAM_CHANNEL::DRAM_CHANNEL(champsim::chrono::picoseconds dbus_period, champsim::
 {
   request_array_type br(address_mapping.ranks() * address_mapping.banks() * address_mapping.bankgroups());
   bank_request = br;
-  active_request = std::end(bank_request);
 }
 
 DRAM_ADDRESS_MAPPING::DRAM_ADDRESS_MAPPING(champsim::data::bytes channel_width_, std::size_t pref_size_, std::size_t channels_, std::size_t bankgroups_,
@@ -139,8 +138,8 @@ long DRAM_CHANNEL::operate()
   progress += finish_dbus_request();
   swap_write_mode();
   progress += schedule_refresh();
-  progress += populate_dbus();
   progress += service_packet(schedule_packet());
+  progress += issue_column();
 
   return progress;
 }
@@ -149,17 +148,16 @@ long DRAM_CHANNEL::finish_dbus_request()
 {
   long progress{0};
 
-  if (active_request != std::end(bank_request) && active_request->ready_time <= current_time) {
-    response_type response{active_request->pkt->value().address, active_request->pkt->value().v_address, active_request->pkt->value().data,
-                           active_request->pkt->value().pf_metadata, active_request->pkt->value().instr_depend_on_me};
-    for (auto* ret : active_request->pkt->value().to_return) {
+  if (!std::empty(data_transfers) && data_transfers.front().ready_time <= current_time) {
+    auto& pkt = *data_transfers.front().pkt;
+    response_type response{pkt->address, pkt->v_address, pkt->data, pkt->pf_metadata, pkt->instr_depend_on_me};
+    for (auto* ret : pkt->to_return) {
       ret->push_back(response);
     }
 
-    active_request->valid = false;
-
-    active_request->pkt->reset();
-    active_request = std::end(bank_request);
+    --bank_request[data_transfers.front().bank].outstanding;
+    pkt.reset();
+    data_transfers.pop_front();
     ++progress;
   }
 
@@ -187,8 +185,8 @@ long DRAM_CHANNEL::schedule_refresh()
     if (schedule_refresh) {
       b_req.need_refresh = true;
     }
-    // refresh is being scheduled for this bank
-    if (b_req.need_refresh && !b_req.valid) {
+    // refresh is being scheduled for this bank, once it is idle
+    if (b_req.need_refresh && b_req.outstanding == 0 && b_req.ready_time <= current_time) {
       b_req.ready_time = current_time + tRFC;
       b_req.need_refresh = false;
       b_req.under_refresh = true;
@@ -220,84 +218,62 @@ void DRAM_CHANNEL::swap_write_mode()
   // Change modes if the queues are unbalanced
   if ((!write_mode && (wq_occu >= DRAM_WRITE_HIGH_WM || (rq_occu == 0 && wq_occu > 0)))
       || (write_mode && (wq_occu == 0 || (rq_occu > 0 && wq_occu < DRAM_WRITE_LOW_WM)))) {
-    // Reset scheduled requests
-    for (auto it = std::begin(bank_request); it != std::end(bank_request); ++it) {
-      // Leave active request on the data bus
-      if (it != active_request && it->valid) {
-        // Leave rows charged. An activation that has started cannot be undone, so its row still opens on time.
-        it->row_open_time = it->ready_time - tCAS;
-
-        // This bank is ready for another DRAM request
-        it->valid = false;
-        it->pkt->value().scheduled = false;
-        it->pkt->value().ready_time = current_time;
-      }
+    // Requests without a column command go back to their place in the queue. Their rows stay open, or finish opening.
+    for (const auto& req : column_requests) {
+      bank_request[req.bank].valid = false;
+      --bank_request[req.bank].outstanding;
+      req.pkt->value().scheduled = false;
     }
+    column_requests.clear();
 
-    // Add data bus turn-around time
-    if (active_request != std::end(bank_request)) {
-      dbus_cycle_available = active_request->ready_time + DRAM_DBUS_TURN_AROUND_TIME; // After ongoing finish
-    } else {
-      dbus_cycle_available = current_time + DRAM_DBUS_TURN_AROUND_TIME;
-    }
+    // Issued column commands cannot be taken back, so the data bus turns around after the last transfer
+    const auto last_transfer = std::empty(data_transfers) ? current_time : data_transfers.back().ready_time;
+    dbus_cycle_available = last_transfer + DRAM_DBUS_TURN_AROUND_TIME;
 
     // Invert the mode
     write_mode = !write_mode;
   }
 }
 
-// Look for requests to put on the bus
-long DRAM_CHANNEL::populate_dbus()
+// Issue a column command, timed so that its data finds the data bus free tCAS later
+long DRAM_CHANNEL::issue_column()
 {
-  long progress{0};
+  const auto data_start = current_time + tCAS;
 
-  auto iter_next_process = std::min_element(std::begin(bank_request), std::end(bank_request),
-                                            [](const auto& lhs, const auto& rhs) { return lhs.valid && (!rhs.valid || lhs.ready_time < rhs.ready_time); });
-  if (iter_next_process->valid && iter_next_process->ready_time <= current_time) {
-    if (active_request == std::end(bank_request) && dbus_cycle_available <= current_time) {
-      // Bus is available
-      // Put this request on the data bus
+  // When the data of a request could use the data bus. Never, while its row is not open.
+  const auto dbus_slot = [&](const auto& req) {
+    return req.ready_time <= current_time ? std::max({data_start, dbus_cycle_available, bankgroup_readytime[req.bank / address_mapping.banks()]})
+                                          : champsim::chrono::clock::time_point::max();
+  };
 
-      // get which bankgroup we are in
-      auto op_bankgroup = bankgroup_request_index(iter_next_process->pkt->value().address);
-      auto bankgroup_ready_time = bankgroup_readytime[op_bankgroup];
-
-      active_request = iter_next_process;
-
-      // set return time. Incur penalty if bankgroup is on cooldown
-      if (bankgroup_ready_time > current_time)
-        active_request->ready_time = bankgroup_ready_time + DRAM_DBUS_RETURN_TIME;
-      else
-        active_request->ready_time = current_time + DRAM_DBUS_RETURN_TIME;
-
-      // set when bankgroup dbus will be next ready
-      bankgroup_readytime[op_bankgroup] = current_time + DRAM_DBUS_RETURN_TIME + DRAM_DBUS_BANKGROUP_STALL;
-
-      if (iter_next_process->row_buffer_hit) {
-        if (write_mode) {
-          ++sim_stats.WQ_ROW_BUFFER_HIT;
-        } else {
-          ++sim_stats.RQ_ROW_BUFFER_HIT;
-        }
-      } else if (write_mode) {
-        ++sim_stats.WQ_ROW_BUFFER_MISS;
-      } else {
-        ++sim_stats.RQ_ROW_BUFFER_MISS;
-      }
-
-      ++progress;
-    } else {
-      // Bus is congested
-      if (active_request != std::end(bank_request)) {
-        sim_stats.dbus_cycle_congested += (active_request->ready_time - current_time) / data_bus_period;
-      } else {
-        sim_stats.dbus_cycle_congested += (dbus_cycle_available - current_time) / data_bus_period;
-      }
-      ++sim_stats.dbus_count_congested;
-    }
+  // The earliest slot goes first, then the row that has been open for longest
+  const auto next = std::min_element(std::begin(column_requests), std::end(column_requests), [&](const auto& lhs, const auto& rhs) {
+    return std::pair{dbus_slot(lhs), lhs.ready_time} < std::pair{dbus_slot(rhs), rhs.ready_time};
+  });
+  if (next == std::end(column_requests) || next->ready_time > current_time) {
+    return 0;
   }
 
-  return progress;
+  if (const auto slot = dbus_slot(*next); slot > data_start) {
+    // Bus is congested
+    sim_stats.dbus_cycle_congested += (slot - data_start) / data_bus_period;
+    ++sim_stats.dbus_count_congested;
+    return 0;
+  }
+
+  dbus_cycle_available = data_start + DRAM_DBUS_RETURN_TIME;
+  bankgroup_readytime[next->bank / address_mapping.banks()] = dbus_cycle_available + DRAM_DBUS_BANKGROUP_STALL;
+  bank_request[next->bank].valid = false;
+
+  if (next->pkt->value().row_activated) {
+    ++(write_mode ? sim_stats.WQ_ROW_BUFFER_MISS : sim_stats.RQ_ROW_BUFFER_MISS);
+  } else {
+    ++(write_mode ? sim_stats.WQ_ROW_BUFFER_HIT : sim_stats.RQ_ROW_BUFFER_HIT);
+  }
+
+  data_transfers.push_back({next->pkt, next->bank, dbus_cycle_available});
+  column_requests.erase(next);
+  return 1;
 }
 
 std::size_t DRAM_CHANNEL::bank_request_index(champsim::address addr) const
@@ -315,6 +291,23 @@ std::size_t DRAM_CHANNEL::bankgroup_request_index(champsim::address addr) const
   return (op_rank * address_mapping.bankgroups() + op_bankgroup);
 }
 
+// Whether the bank can take this request now
+bool DRAM_CHANNEL::bank_available(const request_type& req) const
+{
+  const auto idx = bank_request_index(req.address);
+  const auto& bank = bank_request[idx];
+  if (bank.valid || bank.need_refresh || bank.ready_time > current_time) {
+    return false;
+  }
+
+  // An idle bank can open any row. A busy one keeps its row open, and only takes the next request in line, if it goes to that row.
+  const auto& queue = write_mode ? WQ : RQ;
+  return bank.outstanding == 0
+         || (bank.open_row == address_mapping.get_row(req.address) && std::none_of(std::begin(queue), std::end(queue), [&, this](const auto& other) {
+               return other.has_value() && !other->scheduled && other->ready_time < req.ready_time && bank_request_index(other->address) == idx;
+             }));
+}
+
 // Look for queued packets that have not been scheduled
 DRAM_CHANNEL::queue_type::iterator DRAM_CHANNEL::schedule_packet()
 {
@@ -328,10 +321,8 @@ DRAM_CHANNEL::queue_type::iterator DRAM_CHANNEL::schedule_packet()
       return false;
     }
 
-    auto lop_idx = this->bank_request_index(lhs.value().address);
-    auto rop_idx = this->bank_request_index(rhs.value().address);
-    auto rready = !this->bank_request[rop_idx].valid;
-    auto lready = !this->bank_request[lop_idx].valid;
+    auto rready = this->bank_available(rhs.value());
+    auto lready = this->bank_available(lhs.value());
     return (rready == lready) ? lhs.value().ready_time <= rhs.value().ready_time : lready;
   };
   queue_type::iterator iter_next_schedule;
@@ -345,28 +336,27 @@ DRAM_CHANNEL::queue_type::iterator DRAM_CHANNEL::schedule_packet()
 
 long DRAM_CHANNEL::service_packet(DRAM_CHANNEL::queue_type::iterator pkt)
 {
-  long progress{0};
-  if (pkt->has_value() && pkt->value().ready_time <= current_time) {
-    auto op_row = address_mapping.get_row(pkt->value().address);
-    auto op_idx = bank_request_index(pkt->value().address);
-
-    if (!bank_request[op_idx].valid && !bank_request[op_idx].under_refresh) {
-      bool row_buffer_hit = (bank_request[op_idx].open_row.has_value() && *(bank_request[op_idx].open_row) == op_row);
-
-      // this bank is now busy
-      auto row_charge_delay = champsim::chrono::clock::duration{bank_request[op_idx].open_row.has_value() ? tRP + tRCD : tRCD};
-      auto start_time = std::max(current_time, bank_request[op_idx].row_open_time);
-      bank_request[op_idx] = {true,  row_buffer_hit,        false,
-                              false, std::optional{op_row}, start_time + tCAS + (row_buffer_hit ? champsim::chrono::clock::duration{} : row_charge_delay),
-                              pkt};
-      pkt->value().scheduled = true;
-      pkt->value().ready_time = champsim::chrono::clock::time_point::max();
-
-      ++progress;
-    }
+  if (!pkt->has_value() || pkt->value().scheduled || pkt->value().ready_time > current_time || !bank_available(pkt->value())) {
+    return 0;
   }
 
-  return progress;
+  const auto op_row = address_mapping.get_row(pkt->value().address);
+  const auto op_idx = bank_request_index(pkt->value().address);
+  auto& bank = bank_request[op_idx];
+
+  // Open the row, after closing the one that is open
+  if (bank.open_row != op_row) {
+    bank.ready_time = current_time + (bank.open_row.has_value() ? tRP + tRCD : tRCD);
+    bank.open_row = op_row;
+    pkt->value().row_activated = true;
+  }
+
+  // The bank is busy until the column command
+  bank.valid = true;
+  ++bank.outstanding;
+  column_requests.push_back({pkt, op_idx, std::max(current_time, bank.ready_time)});
+  pkt->value().scheduled = true;
+  return 1;
 }
 
 void MEMORY_CONTROLLER::initialize()

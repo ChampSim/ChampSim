@@ -104,36 +104,28 @@ SCENARIO("A series of reads arrive at the memory controller and are reordered")
     // such that we can allocate requests to 6 additional banks before the first bank is done. The timing for the memory controller
     // is set within this test, so we can always expect this to be the case.
 
-    // arrival times given in cycles of the dbus, mem controller operates at half this rate, so we need to double arrive times to get cycles
-    std::vector<uint64_t> cycles_for_first_bank_access = {arriv_time[2],  1 /*arriv_time[3]*/, arriv_time[6], arriv_time[9],
-                                                          arriv_time[12], arriv_time[15],      arriv_time[19]};
+    // The first access of each bank is taken when it arrives. All accesses that follow each other go to the same bank group, so their column commands are one
+    // burst and the bank group delay apart. A bank takes an access to another row once the data of the last one has been transferred.
+    const std::size_t burst_cycles = PREFETCH_SIZE / 2;
+    const auto column_command = [&](std::size_t n) { // of the n-th bank to be served
+      return arriv_time[3] + 1 + trcd_cycles + n * (burst_cycles + bankgroup_reaccess_delay_l);
+    };
+    const auto second_access = [&](std::size_t n) {
+      return column_command(n) + tcas_cycles + burst_cycles;
+    };
+    const auto third_access = [&](std::size_t n) {
+      return second_access(n) + trp_cycles + trcd_cycles + tcas_cycles + burst_cycles;
+    };
 
-    auto start_after_first_access = cycles_for_first_bank_access[1] + tcas_cycles + trp_cycles + trcd_cycles;
-    std::vector<uint64_t> cycles_for_second_bank_access = {
-        start_after_first_access + 1 * (trp_cycles + trcd_cycles) + trcd_cycles + bankgroup_reaccess_delay_l,
-        start_after_first_access + trcd_cycles,
-        start_after_first_access + 2 * (trp_cycles + trcd_cycles) + trcd_cycles + bankgroup_reaccess_delay_l,
-        start_after_first_access + 3 * (trp_cycles + trcd_cycles) + trcd_cycles + bankgroup_reaccess_delay_l * 2,
-        start_after_first_access + 4 * (trp_cycles + trcd_cycles) + trcd_cycles + bankgroup_reaccess_delay_l * 2,
-        start_after_first_access + 5 * (trp_cycles + trcd_cycles) + trcd_cycles + bankgroup_reaccess_delay_l * 3,
-        start_after_first_access + 6 * (trp_cycles + trcd_cycles) + trcd_cycles + bankgroup_reaccess_delay_l * 3};
-
-    auto start_after_second_bank_access = cycles_for_second_bank_access[0] + tcas_cycles;
-    std::vector<uint64_t> cycles_for_third_bank_access = {start_after_second_bank_access + 1 * (trp_cycles + trcd_cycles) + bankgroup_reaccess_delay_l * 4,
-                                                          start_after_second_bank_access + trcd_cycles + bankgroup_reaccess_delay_l,
-                                                          start_after_second_bank_access + 3 * (trp_cycles + trcd_cycles),
-                                                          start_after_second_bank_access + 4 * (trp_cycles + trcd_cycles) + bankgroup_reaccess_delay_l,
-                                                          start_after_second_bank_access + 5 * (trp_cycles + trcd_cycles) + bankgroup_reaccess_delay_l * 2,
-                                                          start_after_second_bank_access + 6 * (trp_cycles + trcd_cycles) + bankgroup_reaccess_delay_l * 2,
-                                                          start_after_second_bank_access + 7 * (trp_cycles + trcd_cycles) + bankgroup_reaccess_delay_l * 3};
-
-    std::vector<uint64_t> expected_cycles = {cycles_for_second_bank_access[0], cycles_for_third_bank_access[0],  cycles_for_first_bank_access[0],
-                                             cycles_for_first_bank_access[1],  cycles_for_second_bank_access[1], cycles_for_third_bank_access[1],
-                                             cycles_for_first_bank_access[2],  cycles_for_second_bank_access[2], cycles_for_third_bank_access[2],
-                                             cycles_for_first_bank_access[3],  cycles_for_second_bank_access[3], cycles_for_third_bank_access[3],
-                                             cycles_for_first_bank_access[4],  cycles_for_second_bank_access[4], cycles_for_third_bank_access[4],
-                                             cycles_for_first_bank_access[5],  cycles_for_second_bank_access[5], cycles_for_third_bank_access[5],
-                                             cycles_for_third_bank_access[6],  cycles_for_first_bank_access[6],  cycles_for_second_bank_access[6]};
+    // In banks 0 and 6, an access follows one to the same row. The bank takes it in the cycle after the column command of the first.
+    std::vector<uint64_t> expected_cycles = {column_command(1) + 1, second_access(3), arriv_time[2],
+                                             arriv_time[3] + 1,     second_access(0), third_access(0),
+                                             arriv_time[6],         second_access(2), third_access(2),
+                                             arriv_time[9] + 1, // the channel takes the second access of bank 0 in the cycle before
+                                             second_access(4),      third_access(4),  arriv_time[12],
+                                             second_access(5),      third_access(5),  arriv_time[15],
+                                             second_access(6),      third_access(6),  second_access(7) + trp_cycles + trcd_cycles + 1,
+                                             arriv_time[19],        second_access(7)};
 
     std::vector<champsim::channel::request_type> packet_stream;
     for (uint64_t i = 0; i < row_access.size(); i++) {
