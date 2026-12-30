@@ -8,6 +8,15 @@ override ROOT_DIR = $(patsubst %/,%,$(dir $(abspath $(firstword $(MAKEFILE_LIST)
 #    branch/, btb/, prefetcher/, and replacement/ module trees.
 BIN_ROOT := bin
 OBJ_ROOT := .csconfig
+# The test binary is compiled with its own flags (-g3 -Og), so it gets its own objects: an object
+# built for the tests is never linked into the simulator, nor the other way around.
+test_goals := $(filter test test/bin/%,$(MAKECMDGOALS))
+ifneq (,$(test_goals))
+ifneq (,$(filter-out $(test_goals) clean,$(MAKECMDGOALS)))
+$(error Build the tests and the simulator in separate invocations of make: they are compiled with different flags)
+endif
+OBJ_ROOT := $(OBJ_ROOT)/test_build
+endif
 DEP_ROOT := $(OBJ_ROOT)
 EXTERNAL_MODULE_DIR ?=
 
