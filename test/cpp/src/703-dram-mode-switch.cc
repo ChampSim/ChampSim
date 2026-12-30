@@ -85,10 +85,10 @@ SCENARIO("A row that is being activated when the DRAM changes mode opens on time
     WHEN("The channel changes to writes and the first write is to another row")
     {
       const auto column = b.wait_for_column(b.fill_write_queue(other_bank, b.block(bank, 6, 0)));
-      THEN("The write closes the row once it is open")
+      THEN("The write closes the row, which has to be open for tRAS first")
       {
         REQUIRE(b.chan.sim_stats.WQ_ROW_BUFFER_HIT == 0);
-        REQUIRE(column == activated + b.cycles(36 + 36 + 36));
+        REQUIRE(column == activated + b.cycles(80 + 36 + 36));
       }
     }
   }

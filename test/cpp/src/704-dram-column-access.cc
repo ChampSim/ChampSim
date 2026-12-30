@@ -104,7 +104,8 @@ SCENARIO("A read to another row waits for the data of the open row")
         REQUIRE(std::equal(std::begin(expected), std::end(expected), std::begin(b.returned), std::end(b.returned),
                            [](const auto& addr, const auto& response) { return addr == response.address; }));
         REQUIRE(times.at(2) == times.at(1) + b.cycles(36 + 36 + 36 + 4));
-        REQUIRE(times.at(3) == times.at(2) + b.cycles(36 + 36 + 36 + 4));
+        // The second row was opened 76 cycles ago, and has to stay open for 80
+        REQUIRE(times.at(3) == times.at(2) + b.cycles(4 + 36 + 36 + 36 + 4));
       }
     }
   }

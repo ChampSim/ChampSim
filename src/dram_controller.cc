@@ -50,9 +50,8 @@ DRAM_CHANNEL::DRAM_CHANNEL(champsim::chrono::picoseconds dbus_period, champsim::
                            champsim::data::bytes width, std::size_t rq_size, std::size_t wq_size, DRAM_ADDRESS_MAPPING addr_mapper)
     : champsim::operable(mc_period), address_mapping(addr_mapper), WQ{wq_size}, RQ{rq_size}, channel_width(width),
       DRAM_ROWS_PER_REFRESH(address_mapping.rows() / refreshes_per_period), tRP(n_rp * mc_period), tRCD(n_rcd * mc_period), tCAS(n_cas * mc_period),
-      tRAS(n_ras * mc_period), tREF(refresh_period / refreshes_per_period),
-      tRFC(std::chrono::duration_cast<champsim::chrono::clock::duration>(
-          std::sqrt(champsim::data::bits_per_byte * (double)champsim::data::gibibytes{density()}.count()) * mc_period * n_ras)),
+      tRAS(n_ras * mc_period), tREF(champsim::chrono::clock::duration{refresh_period} / refreshes_per_period),
+      tRFC(std::chrono::duration_cast<champsim::chrono::clock::duration>(std::sqrt(8.0 * (double)density().count() / (1 << 30)) * tRAS)),
       DRAM_DBUS_TURN_AROUND_TIME(tRAS),
       DRAM_DBUS_RETURN_TIME(std::chrono::duration_cast<champsim::chrono::clock::duration>(dbus_period * address_mapping.prefetch_size)),
       DRAM_DBUS_BANKGROUP_STALL(
@@ -185,8 +184,8 @@ long DRAM_CHANNEL::schedule_refresh()
     if (schedule_refresh) {
       b_req.need_refresh = true;
     }
-    // refresh is being scheduled for this bank, once it is idle
-    if (b_req.need_refresh && b_req.outstanding == 0 && b_req.ready_time <= current_time) {
+    // refresh is being scheduled for this bank, once it is idle and its row can be closed
+    if (b_req.need_refresh && b_req.outstanding == 0 && std::max(b_req.ready_time, b_req.activate_time + tRAS) <= current_time) {
       b_req.ready_time = current_time + tRFC;
       b_req.need_refresh = false;
       b_req.under_refresh = true;
@@ -346,7 +345,8 @@ long DRAM_CHANNEL::service_packet(DRAM_CHANNEL::queue_type::iterator pkt)
 
   // Open the row, after closing the one that is open
   if (bank.open_row != op_row) {
-    bank.ready_time = current_time + (bank.open_row.has_value() ? tRP + tRCD : tRCD);
+    bank.activate_time = bank.open_row.has_value() ? std::max(current_time, bank.activate_time + tRAS) + tRP : current_time;
+    bank.ready_time = bank.activate_time + tRCD;
     bank.open_row = op_row;
     pkt->value().row_activated = true;
   }

@@ -131,7 +131,8 @@ struct DRAM_CHANNEL final : public champsim::operable {
 
     std::optional<std::size_t> open_row{};
 
-    champsim::chrono::clock::time_point ready_time{}; // when the row is open, or the refresh is done
+    champsim::chrono::clock::time_point activate_time{}; // of the open row, which can be closed tRAS later
+    champsim::chrono::clock::time_point ready_time{};    // when the row is open, or the refresh is done
 
     std::size_t outstanding = 0; // requests taken but not finished
   };
@@ -169,7 +170,7 @@ struct DRAM_CHANNEL final : public champsim::operable {
   using stats_type = dram_stats;
   stats_type roi_stats, sim_stats;
 
-  // Latencies
+  // Latencies. A refresh (tRFC) takes tRAS times the square root of the chip size in Gbit.
   const champsim::chrono::clock::duration tRP, tRCD, tCAS, tRAS, tREF, tRFC, DRAM_DBUS_TURN_AROUND_TIME, DRAM_DBUS_RETURN_TIME, DRAM_DBUS_BANKGROUP_STALL;
 
   // data bus period
