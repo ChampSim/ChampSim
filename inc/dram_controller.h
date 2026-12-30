@@ -99,6 +99,7 @@ struct DRAM_CHANNEL final : public champsim::operable {
   struct request_type {
     bool scheduled = false;
     bool forward_checked = false;
+    bool row_activated = false; // opened its row itself, so it is not a row buffer hit
 
     uint8_t asid[2] = {std::numeric_limits<uint8_t>::max(), std::numeric_limits<uint8_t>::max()};
 
@@ -125,20 +126,32 @@ struct DRAM_CHANNEL final : public champsim::operable {
    */
 
   struct BANK_REQUEST {
-    bool valid = false, row_buffer_hit = false, need_refresh = false, under_refresh = false;
+    bool valid = false; // a request waits here for its column command
+    bool need_refresh = false, under_refresh = false;
 
     std::optional<std::size_t> open_row{};
 
-    champsim::chrono::clock::time_point ready_time{};
+    champsim::chrono::clock::time_point activate_time{}; // of the open row, which can be closed tRAS later
+    champsim::chrono::clock::time_point ready_time{};    // when the row is open, or the refresh is done
 
+    std::size_t outstanding = 0; // requests taken but not finished
+  };
+
+  // A request that its bank has taken
+  struct BANK_ACCESS {
     queue_type::iterator pkt;
+    std::size_t bank;
+    champsim::chrono::clock::time_point ready_time;
   };
 
   const champsim::data::bytes channel_width;
 
   using request_array_type = std::vector<BANK_REQUEST>;
   request_array_type bank_request;
-  request_array_type::iterator active_request;
+  std::vector<BANK_ACCESS> column_requests; // waiting for their column command, which needs the row to be open (ready_time)
+  std::deque<BANK_ACCESS> data_transfers;   // column command issued. The data has left the data bus at ready_time.
+
+  bool bank_available(const request_type& req) const;
 
   // track bankgroup accesses
   std::vector<champsim::chrono::clock::time_point> bankgroup_readytime{address_mapping.ranks() * address_mapping.bankgroups(),
@@ -148,7 +161,7 @@ struct DRAM_CHANNEL final : public champsim::operable {
   std::size_t bankgroup_request_index(champsim::address addr) const;
 
   bool write_mode = false;
-  champsim::chrono::clock::time_point dbus_cycle_available{};
+  champsim::chrono::clock::time_point dbus_cycle_available{}; // the data bus is free from here on
 
   std::size_t refresh_row = 0;
   champsim::chrono::clock::time_point last_refresh{};
@@ -157,8 +170,10 @@ struct DRAM_CHANNEL final : public champsim::operable {
   using stats_type = dram_stats;
   stats_type roi_stats, sim_stats;
 
-  // Latencies
-  const champsim::chrono::clock::duration tRP, tRCD, tCAS, tRAS, tREF, tRFC, DRAM_DBUS_TURN_AROUND_TIME, DRAM_DBUS_RETURN_TIME, DRAM_DBUS_BANKGROUP_STALL;
+  // Latencies. A refresh (tRFC) takes tRAS times the square root of the chip size in Gbit. The data bus transfers a burst in DRAM_DBUS_RETURN_TIME. Between
+  // the last read and the first write, it is idle for one burst. After a write, a read command waits one burst too, and its data comes tCAS later.
+  const champsim::chrono::clock::duration tRP, tRCD, tCAS, tRAS, tREF, tRFC, DRAM_DBUS_RETURN_TIME, DRAM_DBUS_READ_TO_WRITE, DRAM_DBUS_WRITE_TO_READ,
+      DRAM_DBUS_BANKGROUP_STALL;
 
   // data bus period
   champsim::chrono::picoseconds data_bus_period{};
@@ -172,7 +187,7 @@ struct DRAM_CHANNEL final : public champsim::operable {
   long finish_dbus_request();
   long schedule_refresh();
   void swap_write_mode();
-  long populate_dbus();
+  long issue_column();
   DRAM_CHANNEL::queue_type::iterator schedule_packet();
   long service_packet(DRAM_CHANNEL::queue_type::iterator pkt);
 

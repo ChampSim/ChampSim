@@ -108,12 +108,13 @@ SCENARIO("The memory controller refreshes each bank at the proper rate")
     const std::size_t DRAM_BANKGROUPS = 8;
     const std::size_t DRAM_RANKS = 1;
     const std::size_t DRAM_COLUMNS = 1024;
-    const std::size_t DRAM_ROWS = 65536;
+    // chips of 16 Gbit and 4 Gbit, for which a refresh takes 4 and 2 times tRAS
+    const auto [DRAM_ROWS, expected_refresh_latency] = GENERATE(table<std::size_t, uint64_t>({{65536, 208}, {16384, 104}}));
 
     // test a total of 4 different configurations of refresh periods and refreshes per period
     auto refresh_period = GENERATE(as<champsim::chrono::microseconds>{}, 64000, 32000);
     auto REFRESHES_PER_PERIOD = GENERATE(as<std::size_t>{}, 8192, 16384);
-    const champsim::chrono::picoseconds tREF{refresh_period / REFRESHES_PER_PERIOD};
+    const auto tREF = champsim::chrono::picoseconds{refresh_period} / static_cast<long long>(REFRESHES_PER_PERIOD);
 
     MEMORY_CONTROLLER uut{champsim::modules::ModuleBuilder{"t702_uut", "DEFAULT_MEMORY_CONTROLLER", champsim::defaults::default_memory_controller()}
                               .add_parameter("dbus_period", champsim::chrono::picoseconds{312})
@@ -140,12 +141,11 @@ SCENARIO("The memory controller refreshes each bank at the proper rate")
     {
       std::vector<bool> refresh_status = refresh_test(&uut, &channel_uut, 40, DRAM_CHANNELS, DRAM_RANKS, DRAM_BANKS, DRAM_COLUMNS, tREF, packet_latencies);
       THEN("Each bank undergoes refresh according to specified timing") { REQUIRE_THAT(refresh_status, Catch::Matchers::AllTrue()); }
+      THEN("The banks are not refreshed more often than specified") { REQUIRE(uut.channels[0].sim_stats.refresh_cycles <= 40); }
       THEN("Latency difference between accesses is the refresh time")
       {
         uint64_t max_latency = *std::max_element(std::begin(packet_latencies), std::end(packet_latencies));
         uint64_t min_latency = *std::min_element(std::begin(packet_latencies), std::end(packet_latencies));
-        champsim::data::gibibytes density = champsim::data::bytes(DRAM_BANKS * DRAM_BANKGROUPS * DRAM_COLUMNS * DRAM_ROWS);
-        uint64_t expected_refresh_latency = (uint64_t)std::sqrt((double)density.count() * 8.00) * (std::size_t{52});
         uint64_t apparent_refresh_latency = max_latency - min_latency;
         uint64_t variance = 15; // necessary, because of packet mergers and fr-fcfs scheduling
 
